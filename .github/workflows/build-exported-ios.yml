@@ -1,26 +1,44 @@
 name: Build exported iOS project
 on:
   workflow_dispatch:
-
+    inputs:
+      release_tag:
+        description: Release tag containing the exported iOS archive parts
+        required: true
+        default: ios-export-v1
+        type: string
 permissions:
   contents: read
-
+concurrency:
+  group: exported-ios
+  cancel-in-progress: false
 jobs:
   build:
     runs-on: macos-15
-    timeout-minutes: 60
+    timeout-minutes: 120
     steps:
-      - name: Checkout exported project
-        uses: actions/checkout@v4
-        with:
-          lfs: true
-          persist-credentials: false
-      - name: Verify exported files
+      - name: Download and verify iOS export from Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
         shell: bash
         run: |
           set -euo pipefail
-          test -d IOS/Unity-iPhone.xcodeproj || { echo "::error::Upload the Unity-exported IOS folder first."; exit 1; }
-          test -f IOS/Podfile || { echo "::error::The exported Podfile is missing."; exit 1; }
+          mkdir -p "$RUNNER_TEMP/ios-parts"
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern 'ios-export.part-*' --pattern 'SHA256SUMS' \
+            --dir "$RUNNER_TEMP/ios-parts"
+          (
+            cd "$RUNNER_TEMP/ios-parts"
+            shasum -a 256 -c SHA256SUMS >&2
+            LC_ALL=C cat ios-export.part-*
+          ) | tar -xzf - -C "$GITHUB_WORKSPACE"
+      - name: Check exported project
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -d IOS/Unity-iPhone.xcodeproj
+          test -f IOS/Podfile
           xcodebuild -version
           pod --version
       - name: Install CocoaPods
