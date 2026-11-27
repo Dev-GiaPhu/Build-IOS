@@ -1,57 +1,80 @@
-name: Build iOS IPA
+name: Build MusicGame iOS IPA
 on:
   workflow_dispatch:
-
 permissions:
   contents: read
-
+concurrency:
+  group: musicgame-ios
+  cancel-in-progress: false
 jobs:
   build:
     runs-on: macos-15
-    timeout-minutes: 60
+    timeout-minutes: 120
     steps:
-      - name: Checkout exported Xcode project
+      - name: Verify required credentials
+        env:
+          SOURCE_TOKEN: ${{ secrets.SOURCE_TOKEN }}
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        run: |
+          for key in SOURCE_TOKEN UNITY_LICENSE UNITY_EMAIL UNITY_PASSWORD; do
+            if [ -z "${!key}" ]; then
+              echo "::error::Missing repository secret: $key"
+              exit 1
+            fi
+          done
+        shell: bash
+      - name: Clone source branch (read only)
         uses: actions/checkout@v4
         with:
+          repository: Dev-GiaPhu/OJT-FA26_MusicGame
+          ref: Build_IOS
+          token: ${{ secrets.SOURCE_TOKEN }}
           lfs: true
           persist-credentials: false
-
-      - name: Check project and toolchain
+          fetch-depth: 0
+      - name: Export Unity iOS project
+        uses: game-ci/unity-builder@v4
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        with:
+          unityVersion: 6000.0.70f1
+          targetPlatform: iOS
+          buildsPath: build
+          buildName: MusicGame
+          versioning: None
+      - name: Install pods and compile unsigned device app
+        shell: bash
         run: |
+          set -euo pipefail
+          PROJECT="$(find build -type d -name Unity-iPhone.xcodeproj -print -quit)"
+          test -n "$PROJECT"
+          cd "$(dirname "$PROJECT")"
           xcodebuild -version
-          pod --version
-          test -f IOS/Podfile
-          test -d IOS/Unity-iPhone.xcodeproj
-
-      - name: Install CocoaPods dependencies
-        working-directory: IOS
-        run: pod install
-
-      - name: Compile unsigned iOS app
-        working-directory: IOS
-        run: |
-          set -o pipefail
-          xcodebuild -workspace Unity-iPhone.xcworkspace \
-            -scheme Unity-iPhone -configuration Release \
+          ARGS=(-project Unity-iPhone.xcodeproj)
+          if [ -f Podfile ]; then
+            pod install
+            ARGS=(-workspace Unity-iPhone.xcworkspace)
+          fi
+          xcodebuild "${ARGS[@]}" -scheme Unity-iPhone -configuration Release \
             -destination 'generic/platform=iOS' \
             -derivedDataPath "$RUNNER_TEMP/MusicGameBuild" \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" build
-
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
       - name: Package unsigned IPA
         run: |
           set -euo pipefail
-          APP_DIR="$RUNNER_TEMP/MusicGameBuild/Build/Products/Release-iphoneos"
-          APP="$(find "$APP_DIR" -maxdepth 1 -name '*.app' -type d -print -quit)"
+          APP="$(find "$RUNNER_TEMP/MusicGameBuild/Build/Products/Release-iphoneos" -maxdepth 1 -type d -name '*.app' -print -quit)"
           test -n "$APP"
           mkdir -p "$RUNNER_TEMP/ipa/Payload" dist
           ditto "$APP" "$RUNNER_TEMP/ipa/Payload/$(basename "$APP")"
           ditto -c -k --keepParent "$RUNNER_TEMP/ipa/Payload" "$PWD/dist/MusicGame-unsigned.ipa"
-
-      - name: Upload IPA
+      - name: Upload unsigned IPA (public repository artifact)
         uses: actions/upload-artifact@v4
         with:
           name: MusicGame-unsigned-IPA
           path: dist/MusicGame-unsigned.ipa
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 1
